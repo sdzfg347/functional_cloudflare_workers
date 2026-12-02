@@ -1,6 +1,11 @@
 name: Deploy Worker
-run-name: Deploy ${{ inputs.worker }}/${{ inputs.environment }} from ${{ github.ref_name }}
+run-name: Deploy ${{ inputs.worker }} from ${{ github.ref_name }}
 
+# A person starts each deployment: Actions > Deploy Worker > Run workflow.
+#   Use workflow from development_rc -> dev target  (environment "dev",  secret DEV_WORKERS_DEPLOYMENT_TOKEN)
+#   Use workflow from production_rc  -> prod target (environment "prod", secret PROD_WORKERS_DEPLOYMENT_TOKEN)
+# Each environment's deployment branch rule allows only its branch. A run from any other
+# branch fails at the environment check and never receives a token.
 on:
   workflow_dispatch:
     inputs:
@@ -12,105 +17,77 @@ on:
         options:
           - clock-api
           - health-api
-      environment:
-        description: Target environment
-        type: choice
-        required: true
-        default: dev
-        options:
-          - dev
-          - prod
 
 permissions:
   contents: read
 
 concurrency:
-  group: worker-deploy-${{ inputs.worker }}-${{ inputs.environment }}
+  group: deploy-${{ github.ref_name }}-${{ inputs.worker }}
   cancel-in-progress: false
 
 jobs:
-  validate:
-    name: Validate ${{ inputs.worker }}/${{ inputs.environment }}
-    if: >-
-      (inputs.environment == 'dev' || inputs.environment == 'prod') &&
-      (github.actor == 'sdzfg347' || github.actor == 'theideasaler') &&
-      (inputs.environment == 'dev' || github.ref == 'refs/heads/main') &&
-      (github.actor == 'sdzfg347' || inputs.environment == 'dev')
+  deploy:
+    name: Deploy ${{ inputs.worker }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    outputs:
-      worker: ${{ steps.validate-worker.outputs.worker }}
+    environment: ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Validate Worker folder
-        id: validate-worker
-        env:
-          WORKER: ${{ inputs.worker }}
-        shell: bash
+      - name: Require development_rc or production_rc
+        if: github.ref != 'refs/heads/development_rc' && github.ref != 'refs/heads/production_rc'
         run: |
-          set -euo pipefail
-          if ! printf '%s' "$WORKER" | grep -Eq '^[a-z0-9][a-z0-9-]*$'; then
-            echo "Worker must be a lowercase folder name using letters, numbers and hyphens: $WORKER"
+          echo "::error::Run this workflow from development_rc or production_rc."
+          exit 1
+
+      # DEPLOYERS is an environment variable (space-separated GitHub logins) that only a
+      # repository admin can edit. prod must have it. dev without it lets anyone with write access deploy.
+      - name: Check the deployer
+        env:
+          DEPLOYERS: ${{ vars.DEPLOYERS }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [ -z "${DEPLOYERS}" ]; then
+            if [ "${GITHUB_REF_NAME}" = "production_rc" ]; then
+              echo "::error::The prod environment has no DEPLOYERS variable."
+              exit 1
+            fi
+            echo "No DEPLOYERS list on dev: anyone with write access can deploy."
+            exit 0
+          fi
+          case " ${DEPLOYERS} " in
+            *" ${ACTOR} "*) echo "${ACTOR} can deploy to this environment." ;;
+            *) echo "::error::${ACTOR} is not in this environment's DEPLOYERS list."; exit 1 ;;
+          esac
+
+      # Stops a re-run of an old run from putting older code live.
+      - name: Require the branch head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_REF_NAME}" --jq .sha)"
+          if [ "${head}" != "${GITHUB_SHA}" ]; then
+            echo "::error::${GITHUB_SHA} is not the head of ${GITHUB_REF_NAME} (${head}). Start a new run instead of a re-run."
             exit 1
           fi
-          test -d "workers/$WORKER"
-          test -f "workers/$WORKER/package.json"
-          test -f "workers/$WORKER/wrangler.jsonc"
-          echo "worker=$WORKER" >> "$GITHUB_OUTPUT"
 
-  deploy-dev:
-    needs: validate
-    if: inputs.environment == 'dev' && needs.validate.result == 'success'
-    name: Deploy dev
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: dev
-    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - run: npm ci
-      - name: Deploy dev Worker
-        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
-        env:
-          WRANGLER_SEND_METRICS: 'false'
-        with:
-          apiToken: ${{ secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: workers/${{ needs.validate.outputs.worker }}
-          command: deploy --env dev --var GIT_SHA:${{ github.sha }} --message "Deployed by ${{ github.actor }} via GitHub Actions run ${{ github.run_number }}"
 
-  deploy-prod:
-    needs: validate
-    if: inputs.environment == 'prod' && needs.validate.result == 'success'
-    name: Deploy prod
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: prod
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
           package-manager-cache: false
+
       - run: npm ci
-      - name: Deploy prod Worker
+
+      - name: Deploy
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           WRANGLER_SEND_METRICS: 'false'
         with:
-          apiToken: ${{ secrets.PROD_WORKERS_DEPLOYMENT_TOKEN }}
+          # Each environment holds only its own token, so the other secret is empty here.
+          apiToken: ${{ github.ref_name == 'production_rc' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: workers/${{ needs.validate.outputs.worker }}
-          command: deploy --env prod --var GIT_SHA:${{ github.sha }} --message "Deployed by ${{ github.actor }} via GitHub Actions run ${{ github.run_number }}"
+          workingDirectory: workers/${{ inputs.worker }}
+          command: deploy --env ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }} --var GIT_SHA:${{ github.sha }} --message "${{ github.ref_name }} ${{ github.sha }} deployed by ${{ github.triggering_actor }}, GitHub Actions run ${{ github.run_number }}"

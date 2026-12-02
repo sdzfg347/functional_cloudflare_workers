@@ -7,6 +7,8 @@ Each project has separate dev and prod source files.
 Pushes and pull requests start build checks.
 An operator starts each deployment manually.
 All projects use the same GitHub environments: `dev` and `prod`.
+Dev deployments run only from the `development_rc` branch.
+Prod deployments run only from the `production_rc` branch.
 
 ## Choose a guide
 
@@ -22,7 +24,9 @@ All projects use the same GitHub environments: `dev` and `prod`.
 ├── .github/
 │   └── workflows/
 │       ├── build.yml
-│       └── deploy.yml
+│       ├── deploy.yml
+│       ├── promotion-guard.yml
+│       └── tested-on-dev.yml
 ├── workers/
 │   ├── clock-api/
 │   │   ├── README.md
@@ -37,6 +41,7 @@ All projects use the same GitHub environments: `dev` and `prod`.
 │       ├── package.json
 │       └── wrangler.jsonc
 ├── .gitignore
+├── CODEOWNERS
 ├── DEMO_SETUP.md
 ├── README.md
 ├── SETUP.md
@@ -54,17 +59,36 @@ Operators verify the public endpoints after deployment.
 
 ## Deployment flow
 
-1. The operator selects a Worker project, an environment, and a Git branch.
-2. The validation job checks access rules and the selected folder.
-3. The `deploy-dev` or `deploy-prod` job starts in the matching GitHub environment.
-4. GitHub applies the environment protection rules.
-5. The job installs dependencies from `package-lock.json`.
-6. `cloudflare/wrangler-action` deploys the selected source file to its configured target.
+Two locked branches hold the code that can deploy:
+
+- `development_rc`: the code that can deploy to dev.
+- `production_rc`: the code that can deploy to prod.
+
+A change goes through these steps:
+
+1. A developer creates a feature branch from `main`.
+2. The developer opens a pull request into `development_rc`. After one approval, the developer merges it. The merge does not deploy.
+3. The developer starts **Deploy Worker** from `development_rc` for each changed Worker, then tests on dev.
+4. The developer opens a pull request from the feature branch into `main`. The **Tested on dev** check passes only when a successful dev deployment of each changed Worker includes the branch's head commit.
+5. After review, the pull request merges into `main`.
+6. A pull request from `main` into `production_rc` needs one approval from a prod code owner.
+7. A person in the prod `DEPLOYERS` list starts **Deploy Worker** from `production_rc`.
+
+The deploy job runs in the environment of its branch:
+
+- `development_rc` → `dev` environment → `DEV_WORKERS_DEPLOYMENT_TOKEN`
+- `production_rc` → `prod` environment → `PROD_WORKERS_DEPLOYMENT_TOKEN`
+
+Each environment allows only its branch.
+A run from any other branch, tag, or pull request fails before its first step and receives no token.
+The job installs dependencies from `package-lock.json`.
+`cloudflare/wrangler-action` then deploys the selected source file to its configured target.
 
 The action uses the Wrangler version that `npm ci` installs (4.157.0).
 The build workflow checks both source files on every push.
 
-The workflow uses the commit captured when the operator starts the run.
+The workflow deploys the head commit of the selected branch.
+A re-run of an older run fails, so it cannot put older code live.
 Dev branches share the same dev target.
 A new branch does not create a new Cloudflare Worker.
 
@@ -98,7 +122,7 @@ GitHub supplies `GITHUB_SHA` for the selected commit.
 The deploy command replaces the default `GIT_SHA` value with that commit:
 
 ```sh
-wrangler deploy --env dev --var GIT_SHA:<commit> --message "Deployed by <github-user> via GitHub Actions run <run-number>"
+wrangler deploy --env dev --var GIT_SHA:<commit> --message "<branch> <commit> deployed by <github-user>, GitHub Actions run <run-number>"
 ```
 
 The prod job uses `--env prod`.
@@ -108,33 +132,34 @@ A successful dev deployment does not verify the prod source.
 
 ## Secrets
 
-GitHub stores three secrets and no variables:
+GitHub stores three secrets and one variable:
 
 - Repository secret `CLOUDFLARE_ACCOUNT_ID`: the shared Cloudflare account.
 - `dev` environment secret `DEV_WORKERS_DEPLOYMENT_TOKEN`: the dev deployment credential.
 - `prod` environment secret `PROD_WORKERS_DEPLOYMENT_TOKEN`: the prod deployment credential.
+- `prod` environment variable `DEPLOYERS`: the GitHub logins that can deploy prod.
 
 GitHub hides saved secret values.
 A job receives environment secrets only from the environment that it selects.
 GitHub releases the prod token only after the prod protection rules pass.
 
-Each deploy job passes its environment's token and the account ID to `cloudflare/wrangler-action`:
+The deploy job passes its environment's token and the account ID to `cloudflare/wrangler-action`:
 
 ```yaml
-deploy-dev:
-  environment: dev
+deploy:
+  environment: ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }}
   steps:
     - run: npm ci
-    - name: Deploy dev Worker
+    - name: Deploy
       uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
       with:
-        apiToken: ${{ secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
+        apiToken: ${{ github.ref_name == 'production_rc' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
         accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        workingDirectory: workers/${{ needs.validate.outputs.worker }}
-        command: deploy --env dev --var GIT_SHA:${{ github.sha }} --message "Deployed by ${{ github.actor }} via GitHub Actions run ${{ github.run_number }}"
+        workingDirectory: workers/${{ inputs.worker }}
+        command: deploy --env <dev|prod> --var GIT_SHA:${{ github.sha }} --message "<branch> <commit> deployed by <github-user>, GitHub Actions run <run-number>"
 ```
 
-The `deploy-prod` job is the same, with `environment: prod`, `PROD_WORKERS_DEPLOYMENT_TOKEN`, and `--env prod`.
+Each environment holds only its own token, so the other secret is empty in the job.
 
 The action gives the token to Wrangler as `CLOUDFLARE_API_TOKEN`.
 
@@ -206,20 +231,24 @@ To restore a prod address:
 
 ## Access rules
 
-The current personal repository uses these rules:
+The personal repository uses only features that a private repository on GitHub Team also has.
 
-- `sdzfg347` can deploy dev from a selected branch.
-- `sdzfg347` can deploy prod from `main`.
-- `theideasaler` can deploy dev from a selected branch.
-- The workflow rejects prod deployments from `theideasaler`.
+| Rule | Where | Setting |
+|---|---|---|
+| A token only for its branch | `dev` and `prod` environments | Deployment branches: `development_rc` and `production_rc` |
+| Approved code only | Rulesets on `development_rc` and `production_rc` | Pull request, 1 approval, code owner review, approval of the most recent push, merge commits only, no force push, no deletion, `Source branch` check, no bypass |
+| Prod approvers | `.github/CODEOWNERS` on `production_rc` | `theideasaler` |
+| Dev approvers | `CODEOWNERS` on `main` and `development_rc` | `sdzfg347`, `theideasaler` |
+| Prod deployers | `prod` environment variable `DEPLOYERS` | `sdzfg347` |
+| Tested before `main` | Required check on `main` | `Tested on dev` |
 
-The shared `prod` environment requires approval from `sdzfg347`.
-It permits the `main` branch only.
-This environment does not permit administrator bypass.
-GitHub permits self-review for this one-owner demo.
+The `prod` environment has no required reviewers.
+A private repository needs GitHub Enterprise for that rule.
+Both environments keep the default administrator bypass, as on GitHub Team.
 
-The `main` branch requires the `validate` check and one pull-request approval for ordinary contributors.
-The existing branch rule permits administrator bypass.
+Pull requests into `production_rc` come from `main` only.
+Do not merge `production_rc` into another branch.
+Do not add `.github/CODEOWNERS` to `main`.
 
 Cloudflare uses two account-owned tokens:
 
@@ -235,7 +264,7 @@ Deployment with these tokens requires Wrangler 4.157.0 or later.
 Wrangler 4.134.0 also read the account's `workers.dev` subdomain after upload.
 A per-Worker token cannot read that account setting, so the deployment failed with error 10000.
 
-Dev branches can execute code with the dev credential.
+Only code on `development_rc` can run with the dev credential.
 That credential must not permit prod changes.
 
 The configured tokens expire at **2027-02-02 12:59 UTC**.
@@ -266,23 +295,17 @@ For local commands, use the selected project's README.
 
 ## Deploy a Worker
 
-Before a feature-branch deployment, merge or rebase the latest `main` into that branch.
-This gives the branch the current workflow and variable names.
-
 1. Open GitHub **Actions**.
 2. Select **Deploy Worker**.
 3. Select **Run workflow**.
-4. Select the branch.
+4. In **Use workflow from**, select `development_rc` for dev or `production_rc` for prod.
 5. Select Worker `clock-api` or `health-api`.
-6. Select environment `dev` or `prod`.
-7. Select **Run workflow** to start the run.
-8. For prod, approve the deployment as the configured reviewer.
-9. Confirm that the deployment job succeeds.
-10. For an enabled address, open the selected target's health endpoint.
-11. Compare its `commit` value with the workflow commit.
-12. Check its `environment` and `entrypoint` values.
+6. Select **Run workflow** to start the run.
+7. Confirm that the deployment job succeeds.
+8. For an enabled address, open the selected target's health endpoint.
+9. Compare its `commit` value with the workflow commit.
+10. Check its `environment` and `entrypoint` values.
 
-Use `main` for prod.
 During the current URL test, verify prod through Actions and Cloudflare instead of the HTTP endpoint.
 
 - [Clock dev](https://cloudflare-workers-clock-dev.n-liu.workers.dev/health)
@@ -308,10 +331,10 @@ It does not check the clock Worker or external systems.
 9. Add the dev target to the dev token's selected resources.
 10. Add the prod target to the prod token's selected resources.
 11. Check both source files.
-12. Deploy dev from a selected branch.
+12. Merge the branch into `development_rc`, then deploy dev from `development_rc`.
 13. Verify the dev endpoint.
-14. Deploy prod from `main` after approval.
-15. Verify the prod endpoint.
+14. Merge the branch into `main`, then merge `main` into `production_rc`.
+15. Deploy prod from `production_rc` and verify it.
 
 The existing environments, tokens, and prod approval rules serve the new project.
 GitHub requires a workflow edit for each new dropdown option.

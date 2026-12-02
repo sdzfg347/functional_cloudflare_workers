@@ -1,0 +1,48 @@
+name: Promotion guard
+
+# Required status check on development_rc and production_rc.
+#   production_rc: pull requests from main only.
+#   development_rc: pull requests from any branch of this repository except production_rc
+#                   (feature branches for the dev test, and main to sync).
+# pull_request_target runs this file from the base branch, so a pull request cannot change it.
+# It checks out no code and uses no environment or secret.
+on:
+  pull_request_target:
+    branches:
+      - development_rc
+      - production_rc
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  source-branch:
+    name: Source branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the source branch
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ "${HEAD_REPO}" != "${GITHUB_REPOSITORY}" ]; then
+            echo "::error::Pull requests from forks cannot target ${BASE_REF}."
+            exit 1
+          fi
+          case "${BASE_REF}:${HEAD_REF}" in
+            production_rc:main)
+              echo "main -> production_rc: allowed" ;;
+            production_rc:*)
+              echo "::error::Open pull requests into production_rc from main only (this one is from ${HEAD_REF})."
+              exit 1 ;;
+            development_rc:production_rc)
+              echo "::error::Do not merge production_rc into development_rc."
+              exit 1 ;;
+            development_rc:*)
+              echo "${HEAD_REF} -> development_rc: allowed" ;;
+            *)
+              echo "::error::Unexpected base branch ${BASE_REF}."
+              exit 1 ;;
+          esac
