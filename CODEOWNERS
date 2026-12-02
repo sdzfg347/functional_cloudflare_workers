@@ -1,0 +1,3 @@
+# Owners of main and development_rc. production_rc has its own .github/CODEOWNERS,
+# which GitHub reads first on that branch. Never add .github/CODEOWNERS on main.
+* @sdzfg347 @theideasaler
