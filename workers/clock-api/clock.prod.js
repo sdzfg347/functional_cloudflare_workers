@@ -19,7 +19,7 @@ export default {
       environment: env.ENVIRONMENT,
       entrypoint: "clock.prod.js",
       commit: env.GIT_SHA ?? "local",
-      release: "1.1.0",
+      release: "1.2.0",
     };
     if (path === "/time") body.utc = new Date().toISOString();
     const response = json(body);

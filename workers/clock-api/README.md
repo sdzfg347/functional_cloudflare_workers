@@ -205,3 +205,5 @@ To restore the prod address, set `env.prod.workers_dev` to `true` and deploy pro
 - [Wrangler configuration](wrangler.jsonc)
 
 Add the actual ClickUp task URL when a task applies.
+
+Release 1.2.0 was tested on dev from its feature branch.
