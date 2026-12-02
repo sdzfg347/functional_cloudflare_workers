@@ -53,7 +53,7 @@ At any time, also before the pull request merges:
 
 After the pull request merges into `main`:
 
-4. Step 10, **Branch protection**: add code owner review, approval of the most recent push, and the required checks `Tested on dev` and `Prod environment guard`.
+4. Step 10, **Branch protection**: add code owner review, approval of the most recent push, the required checks `Tested on dev` and `Prod environment guard`, and **Do not allow bypassing the above settings**.
    GitHub runs these checks from `main`, so they do not run on the pull request that adds them.
 
 Then run the checks in Step 11.
@@ -478,8 +478,11 @@ Publish the initial configuration before the feature-branch deployment test.
 11. Require conversation resolution.
 12. Disable force pushes.
 13. Disable branch deletion.
-14. Configure administrator bypass according to company policy.
+14. Select **Do not allow bypassing the above settings**.
 15. Save the rule.
+
+Without step 14, a repository administrator can merge into `main` without the code owner approval, and `main` is the prod branch.
+The POC showed this on 2 December 2026, before the setting was on.
 
 **Update branch** makes a new head commit that has no dev deployment.
 For this reason, step 10 leaves the "current before merge" setting off.
@@ -495,6 +498,7 @@ Each expected result was seen on the personal repository on 2 December 2026.
    The job fails with "Branch … is not allowed to deploy to prod due to environment protection rules".
 2. Run it from the feature branch with environment `dev`.
    Verify the deployment: the dev endpoint's `commit`, or the Cloudflare deployment message, which names the branch and the commit.
+   The endpoint can show the previous version for about 10 seconds after the upload.
 3. Open a pull request from a feature branch into `main` before its head commit is deployed to dev. `Tested on dev` fails.
    Deploy dev, re-run the check, and it passes.
 4. Push one more commit to the branch. `Tested on dev` fails again until that commit is deployed to dev.
@@ -505,6 +509,7 @@ Each expected result was seen on the personal repository on 2 December 2026.
 9. Run it with **Commit** set to an earlier commit of `main`. The run is named "Roll back …".
    Run it with a commit that is not on `main`. The job stops at **Select the commit**.
 10. Re-run an older deployment after the branch moved. The job stops at **Select the commit**.
+11. As a repository administrator, merge a pull request before the code owner approves it. GitHub refuses: "Waiting on code owner review".
 
 Also inspect both Cloudflare token policies.
 Confirm that the dev token grants no prod edit permission.

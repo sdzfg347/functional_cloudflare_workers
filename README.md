@@ -238,7 +238,7 @@ The personal repository uses only features that a private repository on GitHub T
 |---|---|---|
 | Prod token only for `main` | `prod` environment | Deployment branch: `main` |
 | Dev token for any branch | `dev` environment | No deployment branch rule |
-| Approved code into `main` | `main` protection | Pull request, 1 approval, code owner review, approval of the most recent push, no force push, no deletion |
+| Approved code into `main` | `main` protection | Pull request, 1 approval, code owner review, approval of the most recent push, no force push, no deletion, no bypass (also for administrators) |
 | Prod approvers | `CODEOWNERS` | `theideasaler` |
 | Prod deployers | `prod` environment variable `PROD_DEPLOYERS` | `sdzfg347` |
 | Dev deployers | `dev` environment variable `DEV_DEPLOYERS` | `sdzfg347`, `theideasaler` |
