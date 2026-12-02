@@ -1,6 +1,8 @@
 name: Promotion guard
 
-# Required status check on development_rc and production_rc.
+# Required status check on development_rc and production_rc. The check is named after the target
+# branch ("Source branch (production_rc)"), because GitHub stores check results on the commit: one
+# commit can be the head of pull requests into both branches, and a result for one must not count for the other.
 #   production_rc: pull requests from main only.
 #   development_rc: pull requests from any branch of this repository except production_rc
 #                   (feature branches for the dev test, and main to sync).
@@ -17,7 +19,7 @@ permissions: {}
 
 jobs:
   source-branch:
-    name: Source branch
+    name: Source branch (${{ github.event.pull_request.base.ref }})
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
