@@ -1,11 +1,13 @@
 name: Deploy Worker
-run-name: Deploy ${{ inputs.worker }} from ${{ github.ref_name }}
+run-name: ${{ inputs.commit == '' && format('Deploy {0} from {1}', inputs.worker, github.ref_name) || format('Roll back {0} on {1} to {2}', inputs.worker, github.ref_name, inputs.commit) }}
 
 # A person starts each deployment: Actions > Deploy Worker > Run workflow.
 #   Use workflow from development_rc -> dev target  (environment "dev",  secret DEV_WORKERS_DEPLOYMENT_TOKEN)
 #   Use workflow from production_rc  -> prod target (environment "prod", secret PROD_WORKERS_DEPLOYMENT_TOKEN)
 # Each environment's deployment branch rule allows only its branch. A run from any other
 # branch fails at the environment check and never receives a token.
+# Leave "commit" empty to deploy the branch head, or enter an earlier commit of the same
+# branch to roll back.
 on:
   workflow_dispatch:
     inputs:
@@ -17,6 +19,11 @@ on:
         options:
           - clock-api
           - health-api
+      commit:
+        description: Commit to deploy. Leave empty for the branch head. Enter an earlier commit of the same branch to roll back.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -69,20 +76,49 @@ jobs:
             *) echo "::error::${ACTOR} is not in ${list_name}."; exit 1 ;;
           esac
 
-      # Stops a re-run of an old run from putting older code live.
-      - name: Require the branch head
+      # Commit empty: deploy the branch head. A re-run of an older run fails, so a re-run
+      # cannot put older code live by mistake.
+      # Commit set: roll back to that commit. It must be in the history of this branch,
+      # so only code that was approved for this branch can deploy.
+      - name: Select the commit
+        id: target
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
         run: |
+          set -euo pipefail
           head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_REF_NAME}" --jq .sha)"
-          if [ "${head}" != "${GITHUB_SHA}" ]; then
-            echo "::error::${GITHUB_SHA} is not the head of ${GITHUB_REF_NAME} (${head}). Start a new run instead of a re-run."
-            exit 1
+          if [ -z "${COMMIT}" ]; then
+            if [ "${head}" != "${GITHUB_SHA}" ]; then
+              echo "::error::${GITHUB_SHA} is not the head of ${GITHUB_REF_NAME} (${head}). Start a new run instead of a re-run."
+              exit 1
+            fi
+            target="${GITHUB_SHA}"
+            echo "Deploying the head of ${GITHUB_REF_NAME}: ${target}."
+          else
+            if ! printf '%s' "${COMMIT}" | grep -Eq '^[0-9a-f]{7,40}$'; then
+              echo "::error::Commit must be a commit SHA: 7 to 40 characters 0-9 and a-f."
+              exit 1
+            fi
+            if ! target="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT}" --jq .sha 2>/dev/null)"; then
+              echo "::error::Commit ${COMMIT} was not found in this repository."
+              exit 1
+            fi
+            status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${target}...${GITHUB_REF_NAME}" --jq .status)"
+            case "${status}" in
+              identical|ahead) ;;
+              *)
+                echo "::error::Commit ${target} is not in the history of ${GITHUB_REF_NAME}. A rollback can deploy only code that was on this branch."
+                exit 1 ;;
+            esac
+            echo "::notice::Rolling back to ${target}. The head of ${GITHUB_REF_NAME} is ${head}."
           fi
+          echo "sha=${target}" >> "${GITHUB_OUTPUT}"
+          echo "short=${target:0:12}" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.target.outputs.sha }}
           persist-credentials: false
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -101,4 +137,4 @@ jobs:
           apiToken: ${{ github.ref_name == 'production_rc' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: workers/${{ inputs.worker }}
-          command: deploy --env ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }} --var GIT_SHA:${{ github.sha }} --message "${{ github.ref_name }} ${{ github.sha }} deployed by ${{ github.triggering_actor }}, GitHub Actions run ${{ github.run_number }}"
+          command: deploy --env ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }} --var GIT_SHA:${{ steps.target.outputs.sha }} --message "${{ github.ref_name }} ${{ steps.target.outputs.short }} ${{ inputs.commit == '' && 'deployed' || 'rollback' }} by ${{ github.triggering_actor }}, run ${{ github.run_number }}"

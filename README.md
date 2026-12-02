@@ -88,7 +88,8 @@ The action uses the Wrangler version that `npm ci` installs (4.157.0).
 The build workflow checks both source files on every push.
 
 The workflow deploys the head commit of the selected branch.
-A re-run of an older run fails, so it cannot put older code live.
+A person can enter an earlier commit of that branch to roll back; see [Roll back a Worker](#roll-back-a-worker).
+A re-run of an older run without a commit fails, so a re-run cannot put older code live by mistake.
 Dev branches share the same dev target.
 A new branch does not create a new Cloudflare Worker.
 
@@ -122,7 +123,7 @@ GitHub supplies `GITHUB_SHA` for the selected commit.
 The deploy command replaces the default `GIT_SHA` value with that commit:
 
 ```sh
-wrangler deploy --env dev --var GIT_SHA:<commit> --message "<branch> <commit> deployed by <github-user>, GitHub Actions run <run-number>"
+wrangler deploy --env dev --var GIT_SHA:<commit> --message "<branch> <short-commit> deployed by <github-user>, run <run-number>"
 ```
 
 The prod job uses `--env prod`.
@@ -157,7 +158,7 @@ deploy:
         apiToken: ${{ github.ref_name == 'production_rc' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
         accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         workingDirectory: workers/${{ inputs.worker }}
-        command: deploy --env <dev|prod> --var GIT_SHA:${{ github.sha }} --message "<branch> <commit> deployed by <github-user>, GitHub Actions run <run-number>"
+        command: deploy --env <dev|prod> --var GIT_SHA:<commit> --message "<branch> <short-commit> deployed by <github-user>, run <run-number>"
 ```
 
 Each environment holds only its own token, so the other secret is empty in the job.
@@ -302,7 +303,7 @@ For local commands, use the selected project's README.
 3. Select **Run workflow**.
 4. In **Use workflow from**, select `development_rc` for dev or `production_rc` for prod.
 5. Select Worker `clock-api` or `health-api`.
-6. Select **Run workflow** to start the run.
+6. Leave **Commit** empty, then select **Run workflow** to start the run.
 7. Confirm that the deployment job succeeds.
 8. For an enabled address, open the selected target's health endpoint.
 9. Compare its `commit` value with the workflow commit.
@@ -319,6 +320,28 @@ The enabled dev URLs return JSON.
 The prod URLs do not serve the Worker during this test.
 The independent health Worker also returns `status: ok`.
 It does not check the clock Worker or external systems.
+
+## Roll back a Worker
+
+Use a rollback when a deployment does not work.
+
+1. Find the last good commit. The Cloudflare deployment message and the **Deploy Worker** run list show the branch and the commit of each deployment.
+2. Open **Actions → Deploy Worker → Run workflow**.
+3. In **Use workflow from**, select the same branch as the bad deployment.
+4. Select the Worker.
+5. In **Commit**, enter the good commit (7 to 40 characters).
+6. Select **Run workflow**. The run is named "Roll back <worker> on <branch> to <commit>".
+
+The commit must be in the history of the selected branch, so a rollback deploys only code that was approved for that branch.
+The same deployer list applies.
+The workflow and its checks come from the branch head.
+The Worker source, its `wrangler.jsonc` and `package-lock.json` come from the selected commit.
+
+A rollback does not change the branch.
+The next deployment without a commit puts the branch head live again, with the bad change.
+After a rollback, revert or fix the change through the normal flow.
+
+Cloudflare can also roll back at once, without GitHub: Worker → **Deployments** → **Rollback**.
 
 ## Add another Worker
 
