@@ -1,5 +1,9 @@
 # Personal demo setup
 
+> **Note:** Sections 6 to 11 of this guide describe the earlier setup, with prod required reviewers and dev deployments from any branch.
+> The repository now uses the two-branch setup.
+> For its settings, follow [Company setup](SETUP.md) sections 7, 10 and 11 with personal accounts, and read the README sections **Deployment flow** and **Access rules**.
+
 Use this guide to reproduce the repository with your own GitHub and Cloudflare accounts.
 This guide contains the complete setup procedure.
 
