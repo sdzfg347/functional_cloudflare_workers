@@ -36,7 +36,7 @@ Adapt `deploy.yml` to the company repository:
 2. If the repository has no root `package.json`, delete the `- run: npm ci` step.
    Then add `wranglerVersion: '4.170.0'` under `with:` of the **Deploy** step.
    Keep the `actions/setup-node` step, because Wrangler 4.157.0 and later need Node.js 22 or later.
-3. If the Workers do not read `GIT_SHA`, delete `--var GIT_SHA:${{ github.sha }}` from `command`.
+3. If the Workers do not read `GIT_SHA`, delete `--var GIT_SHA:${{ steps.target.outputs.sha }}` from `command`.
    The Cloudflare deployment message still names the branch and the commit.
 4. Update the repository README with the flow in Step 11.
 
@@ -200,7 +200,7 @@ The workflow has these controls:
 - Manual `workflow_dispatch` deployment.
 - The environment comes from the branch: `development_rc` → `dev`, `production_rc` → `prod`.
 - **Check the deployer** compares `github.triggering_actor` with `PROD_DEPLOYERS` for a run from `production_rc`, and with `DEV_DEPLOYERS` for a run from `development_rc`.
-- **Require the branch head** stops a re-run of an older run.
+- **Select the commit** deploys the branch head by default. A person can enter an earlier commit of the same branch to roll back. A re-run of an older run without a commit fails.
 - Static Worker choices.
 - Checkout of the captured `github.sha`.
 - Node.js 24.
@@ -534,7 +534,10 @@ Steps 1 and 2 push a test workflow. Delete the test branch and the test tag afte
 9. Merge into `main`. Open a pull request from `main` into `production_rc`. The prod code owner is requested, and the merge is blocked until that person approves.
 10. Run **Deploy Worker** from `production_rc` as a person who is not in `PROD_DEPLOYERS`. The job stops at **Check the deployer**. Do the same from `development_rc` with `DEV_DEPLOYERS`.
 11. Run it as a person in `PROD_DEPLOYERS`. Verify the prod deployment.
-12. Move `development_rc` forward, then re-run an older dev deployment. The job stops at **Require the branch head**.
+12. Move `development_rc` forward, then re-run an older dev deployment. The job stops at **Select the commit**.
+13. Run **Deploy Worker** from `development_rc` with **Commit** set to an earlier commit of that branch.
+    The run is named "Roll back …", and the dev endpoint shows that commit.
+    Run it again with a commit from another branch. The job stops at **Select the commit**.
 
 Also inspect both Cloudflare token policies.
 Confirm that the dev token grants no prod edit permission.
@@ -596,6 +599,7 @@ Do not wait for a normal replacement cycle.
 - **"… is not in PROD_DEPLOYERS" or "… is not in DEV_DEPLOYERS":** Add the login to that variable, or ask a listed person to start the run.
 - **"PROD_DEPLOYERS is not set":** Add the `PROD_DEPLOYERS` variable to the `prod` environment.
 - **"… is not the head of …":** Start a new run. A re-run of an older run cannot deploy.
+- **"Commit … is not in the history of …":** Enter a commit from the selected branch. A rollback can deploy only code that was on that branch.
 - **`Tested on dev` fails:** Merge the branch into `development_rc`, run **Deploy Worker** from `development_rc` for each changed Worker, then re-run the check.
 - **Pull request into `production_rc` merges without a prod approval:** Check the `production_rc` ruleset (code owner review, empty bypass list) and `GET /repos/<owner>/<repo>/codeowners/errors?ref=production_rc`.
 - **Cloudflare error 10000:** Check the token, account, target list, expiration, and failing API operation.
