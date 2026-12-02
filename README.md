@@ -227,7 +227,7 @@ To restore a prod address:
 
 1. Set `env.prod.workers_dev` to `true` in that project's `wrangler.jsonc`.
 2. Commit the change.
-3. Deploy that project to prod after approval.
+3. Merge the change into `main`, then into `production_rc`, and deploy that project from `production_rc`.
 4. Verify its health endpoint.
 
 ## Access rules
