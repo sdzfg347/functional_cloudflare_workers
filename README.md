@@ -68,11 +68,11 @@ A change goes through these steps:
 
 1. A developer creates a feature branch from `main`.
 2. The developer opens a pull request into `development_rc`. After one approval, the developer merges it. The merge does not deploy.
-3. The developer starts **Deploy Worker** from `development_rc` for each changed Worker, then tests on dev.
+3. A person in `DEV_DEPLOYERS` starts **Deploy Worker** from `development_rc` for each changed Worker. The developer then tests on dev.
 4. The developer opens a pull request from the feature branch into `main`. The **Tested on dev** check passes only when a successful dev deployment of each changed Worker includes the branch's head commit.
 5. After review, the pull request merges into `main`.
 6. A pull request from `main` into `production_rc` needs one approval from a prod code owner.
-7. A person in the prod `DEPLOYERS` list starts **Deploy Worker** from `production_rc`.
+7. A person in `PROD_DEPLOYERS` starts **Deploy Worker** from `production_rc`.
 
 The deploy job runs in the environment of its branch:
 
@@ -132,12 +132,13 @@ A successful dev deployment does not verify the prod source.
 
 ## Secrets
 
-GitHub stores three secrets and one variable:
+GitHub stores three secrets and two variables:
 
 - Repository secret `CLOUDFLARE_ACCOUNT_ID`: the shared Cloudflare account.
 - `dev` environment secret `DEV_WORKERS_DEPLOYMENT_TOKEN`: the dev deployment credential.
 - `prod` environment secret `PROD_WORKERS_DEPLOYMENT_TOKEN`: the prod deployment credential.
-- `prod` environment variable `DEPLOYERS`: the GitHub logins that can deploy prod.
+- `prod` environment variable `PROD_DEPLOYERS`: the GitHub logins that can deploy prod.
+- `dev` environment variable `DEV_DEPLOYERS`: the GitHub logins that can deploy dev.
 
 GitHub hides saved secret values.
 A job receives environment secrets only from the environment that it selects.
@@ -239,7 +240,8 @@ The personal repository uses only features that a private repository on GitHub T
 | Approved code only | Rulesets on `development_rc` and `production_rc` | Pull request, 1 approval, code owner review, approval of the most recent push, merge commits only, no force push, no deletion, `Source branch (<branch>)` check, no bypass |
 | Prod approvers | `.github/CODEOWNERS` on `production_rc` | `theideasaler` |
 | Dev approvers | `CODEOWNERS` on `main` and `development_rc` | `sdzfg347`, `theideasaler` |
-| Prod deployers | `prod` environment variable `DEPLOYERS` | `sdzfg347` |
+| Prod deployers | `prod` environment variable `PROD_DEPLOYERS` | `sdzfg347` |
+| Dev deployers | `dev` environment variable `DEV_DEPLOYERS` | `sdzfg347`, `theideasaler` |
 | Tested before `main` | Required check on `main` | `Tested on dev` |
 
 The `prod` environment has no required reviewers.

@@ -14,7 +14,7 @@ The deployment model uses:
 - Two locked branches: `development_rc` deploys to dev, and `production_rc` deploys to prod.
 - Manual deployments that a person starts from one of these branches.
 - A prod code owner approval on each pull request into `production_rc`.
-- A `DEPLOYERS` variable on `prod` that lists who can deploy prod.
+- `PROD_DEPLOYERS` and `DEV_DEPLOYERS` variables that list who can deploy each environment.
 
 ## 1. Confirm the required access
 
@@ -24,7 +24,7 @@ Use these repository roles:
 
 - **Developers:** Write access to push branches and start workflows.
 - **Prod approvers:** Write access. They are the code owners of `production_rc` and approve pull requests into it.
-- **Prod deployers:** Write access. Their logins are in the `DEPLOYERS` variable of the `prod` environment.
+- **Deployers:** Write access. Their logins are in `PROD_DEPLOYERS` (prod) or `DEV_DEPLOYERS` (dev).
 - **Repository administrators:** Admin access to configure environments, secrets, and protection rules.
 
 An organization owner or authorized team manager must configure the teams.
@@ -144,13 +144,13 @@ Keep stable source filenames for dev and prod.
 ## 4. Configure the organization workflow
 
 `.github/workflows/deploy.yml` needs no change for an organization repository.
-The `DEPLOYERS` variable of the `prod` environment lists who can deploy prod, not the workflow file.
+The `PROD_DEPLOYERS` and `DEV_DEPLOYERS` variables list who can deploy, not the workflow file.
 
 The workflow has these controls:
 
 - Manual `workflow_dispatch` deployment.
 - The environment comes from the branch: `development_rc` → `dev`, `production_rc` → `prod`.
-- **Check the deployer** compares `github.triggering_actor` with `DEPLOYERS`.
+- **Check the deployer** compares `github.triggering_actor` with `PROD_DEPLOYERS` for a run from `production_rc`, and with `DEV_DEPLOYERS` for a run from `development_rc`.
 - **Require the branch head** stops a re-run of an older run.
 - Static Worker choices.
 - Checkout of the captured `github.sha`.
@@ -172,7 +172,7 @@ They check out no code and use no environment or secret.
 
 `github.actor` identifies a user.
 It does not identify a team such as `bet-technology/leads`.
-For this reason, `DEPLOYERS` lists logins.
+For this reason, the deployer variables list logins.
 
 Keep the workflow token permission:
 
@@ -305,18 +305,23 @@ A job from any other branch, tag, or pull request fails before its first step.
 Do not add other rules.
 Do not enable **Required reviewers**.
 
-### Prod deployers
+### Deployers
 
 1. Open `prod`.
 2. Under **Environment variables**, select **Add variable**.
-3. Set the name to `DEPLOYERS`.
+3. Set the name to `PROD_DEPLOYERS`.
 4. Set the value to the GitHub logins that can deploy prod, separated by spaces.
 5. Save the variable.
+6. Open `dev` and add `DEV_DEPLOYERS` with the logins that can deploy dev.
 
 Only repository administrators can edit environment variables.
-The deploy job stops when the person who starts it is not in the list.
-The deploy job also stops when `prod` has no `DEPLOYERS` variable.
-Without a `DEPLOYERS` variable on `dev`, anyone with write access can deploy dev.
+The deploy job stops when the person who starts it is not in the list for its branch.
+A run from `production_rc` also stops when `PROD_DEPLOYERS` is not set.
+Without `DEV_DEPLOYERS`, anyone with write access can deploy dev.
+
+The workflow reads the variables at any level.
+Repository or organization variables with the same names also work.
+An environment variable replaces a repository or organization variable with the same name.
 
 ## 8. Add secrets
 
@@ -480,8 +485,8 @@ Each expected result was seen on the personal repository on 2 December 2026.
 7. Run **Deploy Worker** from `development_rc`. Verify the dev endpoint's `commit`.
 8. Re-run `Tested on dev`. It passes.
 9. Merge into `main`. Open a pull request from `main` into `production_rc`. The prod code owner is requested, and the merge is blocked until that person approves.
-10. Run **Deploy Worker** from `production_rc` as a person who is not in `DEPLOYERS`. The job stops at **Check the deployer**.
-11. Run it as a person in `DEPLOYERS`. Verify the prod deployment.
+10. Run **Deploy Worker** from `production_rc` as a person who is not in `PROD_DEPLOYERS`. The job stops at **Check the deployer**. Do the same from `development_rc` with `DEV_DEPLOYERS`.
+11. Run it as a person in `PROD_DEPLOYERS`. Verify the prod deployment.
 12. Move `development_rc` forward, then re-run an older dev deployment. The job stops at **Require the branch head**.
 
 Also inspect both Cloudflare token policies.
@@ -541,7 +546,8 @@ Do not wait for a normal replacement cycle.
 
 - **No manual workflow:** Check that `deploy.yml` exists on the default branch.
 - **"Branch … is not allowed to deploy":** Start the run from `development_rc` (dev) or `production_rc` (prod), and check the deployment branch rule of that environment.
-- **"… is not in this environment's DEPLOYERS list":** Add the login to the `DEPLOYERS` variable of `prod`, or ask a listed person to start the run.
+- **"… is not in PROD_DEPLOYERS" or "… is not in DEV_DEPLOYERS":** Add the login to that variable, or ask a listed person to start the run.
+- **"PROD_DEPLOYERS is not set":** Add the `PROD_DEPLOYERS` variable to the `prod` environment.
 - **"… is not the head of …":** Start a new run. A re-run of an older run cannot deploy.
 - **`Tested on dev` fails:** Merge the branch into `development_rc`, run **Deploy Worker** from `development_rc` for each changed Worker, then re-run the check.
 - **Pull request into `production_rc` merges without a prod approval:** Check the `production_rc` ruleset (code owner review, empty bypass list) and `GET /repos/<owner>/<repo>/codeowners/errors?ref=production_rc`.
