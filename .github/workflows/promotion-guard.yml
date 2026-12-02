@@ -6,7 +6,7 @@ name: Promotion guard
 #   production_rc: pull requests from main only.
 #   development_rc: pull requests from any branch of this repository except production_rc
 #                   (feature branches for the dev test, and main to sync).
-# pull_request_target runs this file from the base branch, so a pull request cannot change it.
+# pull_request_target runs this file from the default branch (main), so a pull request cannot change it.
 # It checks out no code and uses no environment or secret.
 on:
   pull_request_target:
