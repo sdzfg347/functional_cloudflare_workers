@@ -1,11 +1,12 @@
 name: Tested on dev
 
-# Required status check on main. A pull request that changes a Worker can merge only after
-# its exact head commit is in development_rc and a successful "Deploy Worker" run from
-# development_rc, for each changed Worker, included that commit. A new commit on the branch
-# makes the check fail again until that commit is deployed to dev too.
+# Required check on main. A pull request that changes a Worker can merge only after a
+# successful dev deployment of its exact head commit for each changed Worker. A new
+# commit on the branch makes the check fail again until that commit is deployed to dev.
 # pull_request_target runs this file from main, so a pull request cannot change it.
 # It checks out no code and uses no environment or secret.
+# Dev deployments run from feature branches, whose workflow files the developer controls,
+# so this check stops mistakes; the code owner review stops the rest.
 on:
   pull_request_target:
     branches:
@@ -48,39 +49,28 @@ jobs:
               exit 1
             fi
           done
-          # contains <ref>: true when <ref> includes the pull request's head commit.
-          contains() {
-            s="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${HEAD_SHA}...$1" --jq .status </dev/null)"
-            [ "${s}" = identical ] || [ "${s}" = ahead ]
-          }
-          if ! contains development_rc; then
-            echo "::error::Merge this branch into development_rc, deploy it to dev and test it. Then re-run this check."
-            exit 1
-          fi
-          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?branch=development_rc&event=workflow_dispatch&status=success&per_page=100" --jq '.workflow_runs[] | "\(.head_sha) \(.display_title)"' </dev/null)"
-          # A workflow or dependency change only needs one successful dev deployment of any Worker.
+          # Successful dev deployments of exactly this commit. Rollback runs ("Roll back ...") and
+          # prod runs do not count.
+          titles="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?head_sha=${HEAD_SHA}&status=success&event=workflow_dispatch&per_page=100" --jq '.workflow_runs[].display_title' </dev/null)"
+          # A workflow or dependency change only needs one dev deployment of any Worker.
           [ -n "${workers}" ] || workers="any"
           failed=0
           for w in ${workers}; do
             found=no
-            while read -r sha title; do
-              [ -n "${sha}" ] || continue
-              if [ "${w}" != any ] && [ "${title}" != "Deploy ${w} from development_rc" ]; then
-                continue
-              fi
-              if contains "${sha}"; then
-                found=yes
-                break
-              fi
+            while IFS= read -r title; do
+              case "${title}" in
+                "Deploy ${w} to dev from "*) found=yes; break ;;
+                "Deploy "*" to dev from "*) if [ "${w}" = any ]; then found=yes; break; fi ;;
+              esac
             done <<EOF
-          ${runs}
+          ${titles}
           EOF
             label="${w}"
             [ "${w}" != any ] || label="any Worker"
             if [ "${found}" = yes ]; then
-              echo "${label}: a successful dev deployment includes ${HEAD_SHA}."
+              echo "${label}: a successful dev deployment of ${HEAD_SHA} exists."
             else
-              echo "::error::${label}: no successful dev deployment includes ${HEAD_SHA}. Run Deploy Worker from development_rc for ${label}, test it, then re-run this check."
+              echo "::error::${label}: no successful dev deployment of ${HEAD_SHA}. Run Deploy Worker (environment dev) from this branch for ${label}, test it, then re-run this check."
               failed=1
             fi
           done

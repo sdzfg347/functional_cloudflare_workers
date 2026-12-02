@@ -1,13 +1,13 @@
 name: Deploy Worker
-run-name: ${{ inputs.commit == '' && format('Deploy {0} from {1}', inputs.worker, github.ref_name) || format('Roll back {0} on {1} to {2}', inputs.worker, github.ref_name, inputs.commit) }}
+run-name: ${{ inputs.commit == '' && format('Deploy {0} to {1} from {2}', inputs.worker, inputs.environment, github.ref_name) || format('Roll back {0} on {1} to {2} ({3})', inputs.worker, inputs.environment, inputs.commit, github.ref_name) }}
 
 # A person starts each deployment: Actions > Deploy Worker > Run workflow.
-#   Use workflow from development_rc -> dev target  (environment "dev",  secret DEV_WORKERS_DEPLOYMENT_TOKEN)
-#   Use workflow from production_rc  -> prod target (environment "prod", secret PROD_WORKERS_DEPLOYMENT_TOKEN)
-# Each environment's deployment branch rule allows only its branch. A run from any other
-# branch fails at the environment check and never receives a token.
-# Leave "commit" empty to deploy the branch head, or enter an earlier commit of the same
-# branch to roll back.
+#   dev:  from any branch. The "dev" environment has no branch rule.
+#   prod: from main only. The "prod" environment allows main only, so a run from any
+#         other branch fails at the environment check and never receives the prod token.
+# Leave "commit" empty to deploy the head of the selected branch, or enter an earlier
+# commit of that branch to roll back.
+# Only this workflow may use a deployment environment (see prod-environment-guard.yml).
 on:
   workflow_dispatch:
     inputs:
@@ -15,10 +15,17 @@ on:
         description: Worker project
         type: choice
         required: true
-        default: clock-api
         options:
           - clock-api
           - health-api
+      environment:
+        description: Target environment (prod deploys from main only)
+        type: choice
+        required: true
+        default: dev
+        options:
+          - dev
+          - prod
       commit:
         description: Commit to deploy. Leave empty for the branch head. Enter an earlier commit of the same branch to roll back.
         type: string
@@ -29,34 +36,35 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-${{ github.ref_name }}-${{ inputs.worker }}
+  group: deploy-${{ inputs.environment }}-${{ inputs.worker }}
   cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Deploy ${{ inputs.worker }}
+    name: Deploy ${{ inputs.worker }} to ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }}
+    environment: ${{ inputs.environment }}
     steps:
-      - name: Require development_rc or production_rc
-        if: github.ref != 'refs/heads/development_rc' && github.ref != 'refs/heads/production_rc'
+      - name: Require main for prod
+        if: inputs.environment == 'prod' && github.ref != 'refs/heads/main'
         run: |
-          echo "::error::Run this workflow from development_rc or production_rc."
+          echo "::error::Deploy prod from main."
           exit 1
 
       # PROD_DEPLOYERS and DEV_DEPLOYERS are GitHub Actions variables (space-separated logins)
-      # that only a repository admin can edit. A run from production_rc needs PROD_DEPLOYERS.
-      # A run from development_rc without DEV_DEPLOYERS lets anyone with write access deploy dev.
+      # that only a repository admin can edit. A prod run needs PROD_DEPLOYERS.
+      # A dev run without DEV_DEPLOYERS lets anyone with write access deploy dev.
       # The list is chosen in the script: "a && b || c" would fall back to the dev list
       # when PROD_DEPLOYERS is empty.
       - name: Check the deployer
         env:
+          TARGET_ENV: ${{ inputs.environment }}
           PROD_DEPLOYERS: ${{ vars.PROD_DEPLOYERS }}
           DEV_DEPLOYERS: ${{ vars.DEV_DEPLOYERS }}
           ACTOR: ${{ github.triggering_actor }}
         run: |
-          if [ "${GITHUB_REF_NAME}" = "production_rc" ]; then
+          if [ "${TARGET_ENV}" = "prod" ]; then
             list_name=PROD_DEPLOYERS
             list="${PROD_DEPLOYERS}"
             if [ -z "${list}" ]; then
@@ -78,8 +86,8 @@ jobs:
 
       # Commit empty: deploy the branch head. A re-run of an older run fails, so a re-run
       # cannot put older code live by mistake.
-      # Commit set: roll back to that commit. It must be in the history of this branch,
-      # so only code that was approved for this branch can deploy.
+      # Commit set: roll back to that commit. It must be in the history of the selected
+      # branch, so a prod rollback deploys only code that was on main.
       - name: Select the commit
         id: target
         env:
@@ -87,7 +95,11 @@ jobs:
           COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
-          head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_REF_NAME}" --jq .sha)"
+          head="$(gh api graphql -f query='query($o:String!,$n:String!,$r:String!){repository(owner:$o,name:$n){ref(qualifiedName:$r){target{oid}}}}' -f o="${GITHUB_REPOSITORY%%/*}" -f n="${GITHUB_REPOSITORY#*/}" -f r="refs/heads/${GITHUB_REF_NAME}" --jq '.data.repository.ref.target.oid')"
+          if [ -z "${head}" ] || [ "${head}" = "null" ]; then
+            echo "::error::Run this workflow from a branch."
+            exit 1
+          fi
           if [ -z "${COMMIT}" ]; then
             if [ "${head}" != "${GITHUB_SHA}" ]; then
               echo "::error::${GITHUB_SHA} is not the head of ${GITHUB_REF_NAME} (${head}). Start a new run instead of a re-run."
@@ -104,7 +116,7 @@ jobs:
               echo "::error::Commit ${COMMIT} was not found in this repository."
               exit 1
             fi
-            status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${target}...${GITHUB_REF_NAME}" --jq .status)"
+            status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${target}...${head}" --jq .status)"
             case "${status}" in
               identical|ahead) ;;
               *)
@@ -113,8 +125,10 @@ jobs:
             esac
             echo "::notice::Rolling back to ${target}. The head of ${GITHUB_REF_NAME} is ${head}."
           fi
+          label="$(printf '%s' "${GITHUB_REF_NAME}" | tr -c 'A-Za-z0-9._/-' '_')"
           echo "sha=${target}" >> "${GITHUB_OUTPUT}"
           echo "short=${target:0:12}" >> "${GITHUB_OUTPUT}"
+          echo "branch=${label}" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,7 +148,7 @@ jobs:
           WRANGLER_SEND_METRICS: 'false'
         with:
           # Each environment holds only its own token, so the other secret is empty here.
-          apiToken: ${{ github.ref_name == 'production_rc' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
+          apiToken: ${{ inputs.environment == 'prod' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: workers/${{ inputs.worker }}
-          command: deploy --env ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }} --var GIT_SHA:${{ steps.target.outputs.sha }} --message "${{ github.ref_name }} ${{ steps.target.outputs.short }} ${{ inputs.commit == '' && 'deployed' || 'rollback' }} by ${{ github.triggering_actor }}, run ${{ github.run_number }}"
+          command: deploy --env ${{ inputs.environment }} --var GIT_SHA:${{ steps.target.outputs.sha }} --message "${{ steps.target.outputs.branch }} ${{ steps.target.outputs.short }} ${{ inputs.commit == '' && 'deployed' || 'rollback' }} by ${{ github.triggering_actor }}, run ${{ github.run_number }}"

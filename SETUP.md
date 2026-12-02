@@ -11,10 +11,11 @@ The deployment model uses:
 - One Cloudflare deployment token for each environment.
 - Three GitHub secrets: the Account ID, the dev token, and the prod token.
 - No Worker URL in GitHub.
-- Two locked branches: `development_rc` deploys to dev, and `production_rc` deploys to prod.
-- Manual deployments that a person starts from one of these branches.
-- A prod code owner approval on each pull request into `production_rc`.
+- One long-lived branch, `main`. Feature branches deploy to dev, and `main` deploys to prod.
+- Manual deployments: a person selects the branch, the Worker and the environment.
+- A prod code owner approval on each pull request into `main`.
 - `PROD_DEPLOYERS` and `DEV_DEPLOYERS` variables that list who can deploy each environment.
+- Rollback to an earlier commit of the same branch.
 
 ## Existing company repository
 
@@ -27,8 +28,8 @@ Steps 9 and 12 describe the npm workspace of this POC; for those, follow the com
 Copy these files from this repository:
 
 - `.github/workflows/deploy.yml`: replaces the existing deploy workflow.
-- `.github/workflows/promotion-guard.yml`: use it unchanged.
 - `.github/workflows/tested-on-dev.yml`: use it unchanged.
+- `.github/workflows/prod-environment-guard.yml`: use it unchanged.
 
 Adapt `deploy.yml` to the company repository:
 
@@ -40,27 +41,20 @@ Adapt `deploy.yml` to the company repository:
    The Cloudflare deployment message still names the branch and the commit.
 4. Update the repository README with the flow in Step 11.
 
-The three workflows must be on `main` before the administrator creates the rc branches.
-GitHub runs **Deploy Worker** and both pull request checks from the default branch.
-
 ### Administrator: settings, in this order
 
 At any time, also before the pull request merges:
 
-1. Step 7, **Deployment branch rules**: `dev` → `development_rc`, `prod` → `production_rc`. Remove any other rule.
-   Until this rule exists, a workflow on any branch can read the tokens.
-   After it, the old deploy workflow cannot deploy from `main` or a feature branch.
-2. Step 7, **Deployers**: add `PROD_DEPLOYERS` to `prod` and `DEV_DEPLOYERS` to `dev`.
-3. Step 10, **Allow merge commits**. Squash merges into `main` stay available.
+1. Step 7, **Deployment branch rules**: `prod` → `main`. Keep **No restriction** on `dev`.
+   Until this rule exists, a workflow on any branch can read the prod token.
+   A deploy workflow that already deploys prod from `main` keeps working.
+2. Step 7, **Deployers**: add `PROD_DEPLOYERS` to `prod`, and `DEV_DEPLOYERS` to `dev` if dev needs a list.
+3. Step 10, **Code owners**: make sure that the root `CODEOWNERS` lists the prod approvers.
 
 After the pull request merges into `main`:
 
-4. Step 10, **Create the rc branches**, with `.github/CODEOWNERS` on `production_rc` only.
-   Do this before the rulesets; after them, each change needs a pull request.
-5. Step 10, **Rulesets for the rc branches**.
-6. Step 10, **Protect the main branch**: add the required check `Tested on dev` to the existing rule.
-   Turn off **Require branches to be up to date before merging**.
-   Add the check after the pull request merges; the pull request that adds the check cannot pass it.
+4. Step 10, **Branch protection**: add code owner review, approval of the most recent push, and the required checks `Tested on dev` and `Prod environment guard`.
+   GitHub runs these checks from `main`, so they do not run on the pull request that adds them.
 
 Then run the checks in Step 11.
 
@@ -71,7 +65,7 @@ Then run the checks in Step 11.
 Use these repository roles:
 
 - **Developers:** Write access to push branches and start workflows.
-- **Prod approvers:** Write access. They are the code owners of `production_rc` and approve pull requests into it.
+- **Prod approvers:** Write access. They are the code owners in `CODEOWNERS` and approve each pull request into `main`.
 - **Deployers:** Write access. Their logins are in `PROD_DEPLOYERS` (prod) or `DEV_DEPLOYERS` (dev).
 - **Repository administrators:** Admin access to configure environments, secrets, and protection rules.
 
@@ -95,12 +89,12 @@ See [account API tokens](https://developers.cloudflare.com/fundamentals/api/get-
 
 ### GitHub plan
 
-Confirm that the repository plan supports environment secrets, deployment branch rules, and rulesets.
+Confirm that the repository plan supports environment secrets, deployment branch rules, and branch protection.
 
 GitHub Team supports these features in private repositories.
 GitHub Team does not support required reviewers for private environments; that needs GitHub Enterprise.
 This setup does not use required reviewers.
-The prod approval is a code owner review on the pull request into `production_rc`.
+The prod approval is a code owner review on the pull request into `main`.
 See [environment availability](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
 
 ## 2. Prepare the organization repository
@@ -149,7 +143,9 @@ It does not copy secrets, environments, or repository permissions.
 ├── .github/
 │   └── workflows/
 │       ├── build.yml
-│       └── deploy.yml
+│       ├── deploy.yml
+│       ├── prod-environment-guard.yml
+│       └── tested-on-dev.yml
 ├── workers/
 │   ├── clock-api/
 │   │   ├── README.md
@@ -164,6 +160,7 @@ It does not copy secrets, environments, or repository permissions.
 │       ├── package.json
 │       └── wrangler.jsonc
 ├── .gitignore
+├── CODEOWNERS
 ├── DEMO_SETUP.md
 ├── README.md
 ├── SETUP.md
@@ -197,27 +194,31 @@ The `PROD_DEPLOYERS` and `DEV_DEPLOYERS` variables list who can deploy, not the 
 
 The workflow has these controls:
 
-- Manual `workflow_dispatch` deployment.
-- The environment comes from the branch: `development_rc` → `dev`, `production_rc` → `prod`.
-- **Check the deployer** compares `github.triggering_actor` with `PROD_DEPLOYERS` for a run from `production_rc`, and with `DEV_DEPLOYERS` for a run from `development_rc`.
-- **Select the commit** deploys the branch head by default. A person can enter an earlier commit of the same branch to roll back. A re-run of an older run without a commit fails.
+- Manual `workflow_dispatch` deployment with three inputs: the Worker, the environment, and an optional commit.
+- **Require main for prod** stops a prod run from another branch. The branch rule of the `prod` environment also stops it.
+- **Check the deployer** compares `github.triggering_actor` with `PROD_DEPLOYERS` for prod and with `DEV_DEPLOYERS` for dev.
+- **Select the commit** deploys the head of the selected branch by default. A person can enter an earlier commit of the same branch to roll back. A re-run of an older run without a commit fails.
 - Static Worker choices.
-- Checkout of the captured `github.sha`.
+- Checkout of the selected commit.
 - Node.js 24.
 - `npm ci`, so the deployment uses the Wrangler version in `package-lock.json`.
 - `cloudflare/wrangler-action` for the deploy step.
-- A separate concurrency group for each Worker and branch.
+- A separate concurrency group for each Worker and environment.
 - Full commit references for external actions.
 - `persist-credentials: false`.
 
-Two other workflows add the pull request checks:
+Two other workflows add the pull request checks on `main`:
 
-- `promotion-guard.yml` adds `Source branch (<branch>)`. Pull requests into `production_rc` come from `main` only.
-- `tested-on-dev.yml` adds `Tested on dev`. A Worker change merges into `main` only after a dev deployment includes its head commit.
+- `tested-on-dev.yml` adds `Tested on dev`. A Worker change merges only after a successful dev deployment of the pull request's head commit for each changed Worker.
+- `prod-environment-guard.yml` adds `Prod environment guard`. Only `deploy.yml` can use a deployment environment.
 
 Both use `pull_request_target`, which runs the workflow file from the default branch.
 A pull request cannot change them.
 They check out no code and use no environment or secret.
+
+The prod environment guard is necessary because `main` is the default branch and the prod branch.
+GitHub runs scheduled, comment, `workflow_run`, `repository_dispatch` and `pull_request_target` workflows on the default branch.
+Without the guard, such a workflow with `environment: prod` would get the prod token without the checks in `deploy.yml`.
 
 `github.actor` identifies a user.
 It does not identify a team such as `bet-technology/leads`.
@@ -340,19 +341,22 @@ Use these two environments for all Worker projects.
 
 ### Deployment branch rules
 
-The deployment branch rule is the main protection.
+The deployment branch rule is the main protection for the prod token.
 GitHub gives an environment's secrets only to jobs that run from a branch that the rule allows.
 A job from any other branch, tag, or pull request fails before its first step.
 
-1. Open `dev`.
+1. Open `prod`.
 2. Set **Deployment branches and tags** to **Selected branches and tags**.
 3. Select **Add deployment branch or tag rule**.
-4. Set **Ref type** to **Branch** and the name pattern to `development_rc`.
+4. Set **Ref type** to **Branch** and the name pattern to `main`.
 5. Save the rule.
-6. Open `prod` and do steps 2 to 5 with the name pattern `production_rc`.
+6. Open `dev` and keep **No restriction**, so that feature branches can deploy dev.
 
 Do not add other rules.
 Do not enable **Required reviewers**.
+
+With **No restriction** on `dev`, anyone with write access can use the dev token through a branch.
+The dev token must not grant access to prod targets.
 
 ### Deployers
 
@@ -364,8 +368,8 @@ Do not enable **Required reviewers**.
 6. Open `dev` and add `DEV_DEPLOYERS` with the logins that can deploy dev.
 
 Only repository administrators can edit environment variables.
-The deploy job stops when the person who starts it is not in the list for its branch.
-A run from `production_rc` also stops when `PROD_DEPLOYERS` is not set.
+The deploy job stops when the person who starts it is not in the list for the selected environment.
+A prod run also stops when `PROD_DEPLOYERS` is not set.
 Without `DEV_DEPLOYERS`, anyone with write access can deploy dev.
 
 The workflow reads the variables at any level.
@@ -394,16 +398,16 @@ An environment secret overrides a repository secret with the same name.
 Do not place either deployment token at repository scope.
 GitHub hides saved secret values.
 
-The deploy job selects the environment from its branch and passes that environment's secret to `cloudflare/wrangler-action`:
+The deploy job selects the environment from its **environment** input and passes that environment's secret to `cloudflare/wrangler-action`:
 
 ```yaml
 deploy:
-  environment: ${{ github.ref_name == 'production_rc' && 'prod' || 'dev' }}
+  environment: ${{ inputs.environment }}
   steps:
     - name: Deploy
       uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
       with:
-        apiToken: ${{ github.ref_name == 'production_rc' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
+        apiToken: ${{ inputs.environment == 'prod' && secrets.PROD_WORKERS_DEPLOYMENT_TOKEN || secrets.DEV_WORKERS_DEPLOYMENT_TOKEN }}
         accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         workingDirectory: workers/${{ inputs.worker }}
 ```
@@ -450,65 +454,35 @@ Verify the deployed version through Cloudflare when no HTTP route is available.
 The manual workflow must exist on the default branch before manual dispatch.
 Publish the initial configuration before the feature-branch deployment test.
 
-## 10. Protect the branches
+## 10. Protect the main branch
 
-### Allow merge commits
+### Code owners
 
-1. Open **Settings → General → Pull Requests**.
-2. Select **Allow merge commits**.
+1. Add a root `CODEOWNERS` file with the prod approvers, for example `* @<org>/<prod-approvers-team>`.
+2. Make sure that the team is visible and has write access.
 
-The rc branches accept merge commits only.
-A squash merge would remove the feature commit that the `Tested on dev` check looks for.
+`GET /repos/<owner>/<repo>/codeowners/errors` must return no errors.
 
-### Create the rc branches
-
-1. Create `development_rc` from `main`.
-2. Create `production_rc` from `main`.
-3. On `production_rc` only, add `.github/CODEOWNERS` with the prod approvers, for example `* @<org>/<prod-approvers-team>`.
-
-GitHub reads `.github/CODEOWNERS` before the root `CODEOWNERS`.
-On `production_rc`, the prod file replaces the owners from `main`.
-Do not add `.github/CODEOWNERS` to `main`.
-Do not merge `production_rc` into another branch.
-
-A code owner team must be visible and have write access.
-After the change, `GET /repos/<owner>/<repo>/codeowners/errors?ref=production_rc` must return no errors.
-
-### Rulesets for the rc branches
-
-1. Open **Settings → Rules → Rulesets → New ruleset → New branch ruleset**.
-2. Set the name to `production_rc` and **Enforcement status** to **Active**.
-3. Leave the bypass list empty.
-4. Add the target branch `production_rc`.
-5. Select **Restrict deletions** and **Block force pushes**.
-6. Select **Require a pull request before merging** with these settings:
-   - **Required approvals**: 1
-   - **Dismiss stale pull request approvals when new commits are pushed**
-   - **Require review from Code Owners**
-   - **Require approval of the most recent reviewable push**
-   - **Allowed merge methods**: Merge
-7. Select **Require status checks to pass** and add `Source branch (production_rc)` from GitHub Actions.
-8. Save the ruleset.
-9. Create the same ruleset for `development_rc`, with the check `Source branch (development_rc)`.
-
-### Protect the main branch
+### Branch protection
 
 1. Open **Settings → Branches**.
 2. Create a protection rule for `main`, or edit the existing rule.
 3. Require pull requests.
 4. Require at least one approving review.
-5. Require the `validate` status check from `build.yml`, if the repository has that workflow.
-6. Require the `Tested on dev` status check from `tested-on-dev.yml`.
-7. Do not require the branch to be current before merge.
-8. Enable dismissal of stale approvals.
-9. Require conversation resolution.
-10. Disable force pushes.
-11. Disable branch deletion.
-12. Configure administrator bypass according to company policy.
-13. Save the rule.
+5. Require review from Code Owners.
+6. Require approval of the most recent reviewable push.
+7. Enable dismissal of stale approvals.
+8. Require the `validate` status check from `build.yml`, if the repository has that workflow.
+9. Require the `Tested on dev` and `Prod environment guard` status checks.
+10. Do not require the branch to be current before merge.
+11. Require conversation resolution.
+12. Disable force pushes.
+13. Disable branch deletion.
+14. Configure administrator bypass according to company policy.
+15. Save the rule.
 
-**Update branch** makes a new head commit that is not on dev.
-For this reason, step 7 leaves the "current before merge" setting off.
+**Update branch** makes a new head commit that has no dev deployment.
+For this reason, step 10 leaves the "current before merge" setting off.
 
 GitHub can list a check only after it runs once.
 Add the checks after the first pull request runs them, or type the names.
@@ -516,28 +490,21 @@ Add the checks after the first pull request runs them, or type the names.
 ## 11. Verify the deployment flow
 
 Each expected result was seen on the personal repository on 2 December 2026.
-Steps 1 and 2 push a test workflow. Delete the test branch and the test tag after the checks.
 
-1. Push a branch with a workflow that uses `environment: prod` and prints only whether the token is set.
-   The job fails with "Branch … is not allowed to deploy to prod due to environment protection rules", also for an administrator.
-2. Push a tag named `production_rc` with the same workflow. The job fails with "Tag … is not allowed".
-3. Push a commit straight to `production_rc`. GitHub rejects it: "Changes must be made through a pull request".
-4. Open a pull request from a feature branch into `production_rc`. `Source branch (production_rc)` fails, and the merge stays blocked after a code owner approves.
-5. Open a pull request from a feature branch into `development_rc`.
-   The author cannot approve it.
-   A squash merge is rejected.
-   After one approval, merge it with a merge commit.
-6. Open a pull request from the feature branch into `main`. `Tested on dev` fails.
-7. Run **Deploy Worker** from `development_rc`.
+1. Run **Deploy Worker** from a feature branch with environment `prod`.
+   The job fails with "Branch … is not allowed to deploy to prod due to environment protection rules".
+2. Run it from the feature branch with environment `dev`.
    Verify the deployment: the dev endpoint's `commit`, or the Cloudflare deployment message, which names the branch and the commit.
-8. Re-run `Tested on dev`. It passes.
-9. Merge into `main`. Open a pull request from `main` into `production_rc`. The prod code owner is requested, and the merge is blocked until that person approves.
-10. Run **Deploy Worker** from `production_rc` as a person who is not in `PROD_DEPLOYERS`. The job stops at **Check the deployer**. Do the same from `development_rc` with `DEV_DEPLOYERS`.
-11. Run it as a person in `PROD_DEPLOYERS`. Verify the prod deployment.
-12. Move `development_rc` forward, then re-run an older dev deployment. The job stops at **Select the commit**.
-13. Run **Deploy Worker** from `development_rc` with **Commit** set to an earlier commit of that branch.
-    The run is named "Roll back …", and the dev endpoint shows that commit.
-    Run it again with a commit from another branch. The job stops at **Select the commit**.
+3. Open a pull request from a feature branch into `main` before its head commit is deployed to dev. `Tested on dev` fails.
+   Deploy dev, re-run the check, and it passes.
+4. Push one more commit to the branch. `Tested on dev` fails again until that commit is deployed to dev.
+5. The author cannot approve the pull request. A prod code owner approves it, and it merges into `main`.
+6. Open a pull request that adds a workflow with `environment: prod`. `Prod environment guard` fails.
+7. Run **Deploy Worker** from `main` with environment `prod` as a person who is not in `PROD_DEPLOYERS`. The job stops at **Check the deployer**.
+8. Run it as a person in `PROD_DEPLOYERS`. Verify the prod deployment.
+9. Run it with **Commit** set to an earlier commit of `main`. The run is named "Roll back …".
+   Run it with a commit that is not on `main`. The job stops at **Select the commit**.
+10. Re-run an older deployment after the branch moved. The job stops at **Select the commit**.
 
 Also inspect both Cloudflare token policies.
 Confirm that the dev token grants no prod edit permission.
@@ -595,13 +562,14 @@ Do not wait for a normal replacement cycle.
 ## Correct a setup failure
 
 - **No manual workflow:** Check that `deploy.yml` exists on the default branch.
-- **"Branch … is not allowed to deploy":** Start the run from `development_rc` (dev) or `production_rc` (prod), and check the deployment branch rule of that environment.
+- **"Branch … is not allowed to deploy to prod":** Deploy prod from `main`, and check the deployment branch rule of `prod`.
 - **"… is not in PROD_DEPLOYERS" or "… is not in DEV_DEPLOYERS":** Add the login to that variable, or ask a listed person to start the run.
 - **"PROD_DEPLOYERS is not set":** Add the `PROD_DEPLOYERS` variable to the `prod` environment.
 - **"… is not the head of …":** Start a new run. A re-run of an older run cannot deploy.
 - **"Commit … is not in the history of …":** Enter a commit from the selected branch. A rollback can deploy only code that was on that branch.
-- **`Tested on dev` fails:** Merge the branch into `development_rc`, run **Deploy Worker** from `development_rc` for each changed Worker, then re-run the check.
-- **Pull request into `production_rc` merges without a prod approval:** Check the `production_rc` ruleset (code owner review, empty bypass list) and `GET /repos/<owner>/<repo>/codeowners/errors?ref=production_rc`.
+- **`Tested on dev` fails:** Run **Deploy Worker** from the branch with environment `dev` for each changed Worker, then re-run the check.
+- **`Prod environment guard` fails:** Move the job that uses `environment:` into `deploy.yml`, or remove the environment from that job.
+- **Pull request into `main` merges without a prod approval:** Check the `main` protection (code owner review) and `GET /repos/<owner>/<repo>/codeowners/errors`.
 - **Cloudflare error 10000:** Check the token, account, target list, expiration, and failing API operation.
 - **Subdomain read fails after `Uploaded`:** Check that Wrangler is 4.157.0 or later. Earlier versions read the account's `workers.dev` subdomain, which a per-Worker token cannot read. The new version is already live when this step fails.
 - **New target cannot deploy:** Create the target before you add it to the token.

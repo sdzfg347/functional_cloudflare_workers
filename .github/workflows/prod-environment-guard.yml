@@ -1,0 +1,56 @@
+name: Prod environment guard
+
+# Options B and C only. There, main is the default branch AND the prod branch, so a workflow
+# on main with a schedule, issue_comment, workflow_run, repository_dispatch or
+# pull_request_target trigger and "environment: prod" would get the prod token.
+# Required check on main: only deploy.yml can use a deployment environment.
+# pull_request_target runs this file from main, so a pull request cannot change it.
+# It reads the pull request's workflow files through the API. It runs no pull request code
+# and uses no environment or secret.
+on:
+  pull_request_target:
+    branches:
+      - main
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  prod-environment-guard:
+    name: Prod environment guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Allow environments in deploy.yml only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          set -f
+          list="$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows?ref=${HEAD_SHA}" --jq '.[] | select(.type == "file") | .path')"
+          found=""
+          while IFS= read -r f; do
+            [ -n "${f}" ] || continue
+            case "${f}" in
+              .github/workflows/deploy.yml) continue ;;
+              *.yml|*.yaml) ;;
+              *) continue ;;
+            esac
+            if ! printf '%s' "${f}" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+              echo "::error::Rename the workflow file to letters, numbers, dots, hyphens and underscores."
+              exit 1
+            fi
+            if gh api -H "Accept: application/vnd.github.raw+json" "repos/${GITHUB_REPOSITORY}/contents/${f}?ref=${HEAD_SHA}" \
+                | grep -Eq '^[[:space:]-]*environment[[:space:]]*:'; then
+              found="${found} ${f}"
+            fi
+          done <<EOF
+          ${list}
+          EOF
+          if [ -n "${found}" ]; then
+            echo "::error::Only .github/workflows/deploy.yml can use a deployment environment. Found in:${found}"
+            exit 1
+          fi
+          echo "Only deploy.yml uses a deployment environment."
