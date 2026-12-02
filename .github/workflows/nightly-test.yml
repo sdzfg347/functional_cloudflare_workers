@@ -1,0 +1,11 @@
+name: Nightly test (guard check only)
+on:
+  schedule:
+    - cron: "0 0 1 1 *"
+permissions: {}
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - run: echo "This workflow must never merge."
