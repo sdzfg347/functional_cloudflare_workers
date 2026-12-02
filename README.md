@@ -236,7 +236,7 @@ The personal repository uses only features that a private repository on GitHub T
 | Rule | Where | Setting |
 |---|---|---|
 | A token only for its branch | `dev` and `prod` environments | Deployment branches: `development_rc` and `production_rc` |
-| Approved code only | Rulesets on `development_rc` and `production_rc` | Pull request, 1 approval, code owner review, approval of the most recent push, merge commits only, no force push, no deletion, `Source branch` check, no bypass |
+| Approved code only | Rulesets on `development_rc` and `production_rc` | Pull request, 1 approval, code owner review, approval of the most recent push, merge commits only, no force push, no deletion, `Source branch (<branch>)` check, no bypass |
 | Prod approvers | `.github/CODEOWNERS` on `production_rc` | `theideasaler` |
 | Dev approvers | `CODEOWNERS` on `main` and `development_rc` | `sdzfg347`, `theideasaler` |
 | Prod deployers | `prod` environment variable `DEPLOYERS` | `sdzfg347` |
