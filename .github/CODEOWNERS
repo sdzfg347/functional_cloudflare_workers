@@ -1,0 +1,4 @@
+# production_rc only. A pull request into production_rc needs an approval from one of these owners.
+# GitHub reads .github/CODEOWNERS before the root CODEOWNERS, so this file replaces main's owners on this branch.
+# Never add .github/CODEOWNERS on main, and never merge production_rc into main.
+* @theideasaler
