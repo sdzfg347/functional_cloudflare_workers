@@ -38,24 +38,35 @@ jobs:
           echo "::error::Run this workflow from development_rc or production_rc."
           exit 1
 
-      # DEPLOYERS is an environment variable (space-separated GitHub logins) that only a
-      # repository admin can edit. prod must have it. dev without it lets anyone with write access deploy.
+      # PROD_DEPLOYERS and DEV_DEPLOYERS are GitHub Actions variables (space-separated logins)
+      # that only a repository admin can edit. A run from production_rc needs PROD_DEPLOYERS.
+      # A run from development_rc without DEV_DEPLOYERS lets anyone with write access deploy dev.
+      # The list is chosen in the script: "a && b || c" would fall back to the dev list
+      # when PROD_DEPLOYERS is empty.
       - name: Check the deployer
         env:
-          DEPLOYERS: ${{ vars.DEPLOYERS }}
+          PROD_DEPLOYERS: ${{ vars.PROD_DEPLOYERS }}
+          DEV_DEPLOYERS: ${{ vars.DEV_DEPLOYERS }}
           ACTOR: ${{ github.triggering_actor }}
         run: |
-          if [ -z "${DEPLOYERS}" ]; then
-            if [ "${GITHUB_REF_NAME}" = "production_rc" ]; then
-              echo "::error::The prod environment has no DEPLOYERS variable."
+          if [ "${GITHUB_REF_NAME}" = "production_rc" ]; then
+            list_name=PROD_DEPLOYERS
+            list="${PROD_DEPLOYERS}"
+            if [ -z "${list}" ]; then
+              echo "::error::PROD_DEPLOYERS is not set, so nobody can deploy prod."
               exit 1
             fi
-            echo "No DEPLOYERS list on dev: anyone with write access can deploy."
-            exit 0
+          else
+            list_name=DEV_DEPLOYERS
+            list="${DEV_DEPLOYERS}"
+            if [ -z "${list}" ]; then
+              echo "DEV_DEPLOYERS is not set: anyone with write access can deploy dev."
+              exit 0
+            fi
           fi
-          case " ${DEPLOYERS} " in
-            *" ${ACTOR} "*) echo "${ACTOR} can deploy to this environment." ;;
-            *) echo "::error::${ACTOR} is not in this environment's DEPLOYERS list."; exit 1 ;;
+          case " ${list} " in
+            *" ${ACTOR} "*) echo "${ACTOR} is in ${list_name}." ;;
+            *) echo "::error::${ACTOR} is not in ${list_name}."; exit 1 ;;
           esac
 
       # Stops a re-run of an old run from putting older code live.
